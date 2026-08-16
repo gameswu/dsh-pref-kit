@@ -1,18 +1,20 @@
 /**
- * dsh-pref-kit · Host 插件（类形态，官方约定）。
+ * dsh-pref-kit · Host 插件（类形态，官方约定）v0.2.0。
  *
- * 类插件由 loader 直接 `new PrefKitPlugin(ctx, config)` 挂载：prefKit 服务
- * 注册在本行 fiber 上；Remote 端点由 typert-loader 依据本包的 exports["./typert"]
- * 工件（见 typert.ts）自动注册进 typert 注册表，Web 客户端经标准
- * /api/prefKit/get|set 通道读写（与内置 Remote 同一网关通道）。
+ * 数据流策略与 0.1.0 一致：`llm/stream` 瀑布上合并同 index 同类
+ * text/reasoning delta（窗口 windowMs，0 = 严格透传）；不改事件字段、
+ * 不改顺序语义、不改线上协议。
  *
- * 功能：在 `llm/stream` 瀑布上合并模型流式输出的同类 delta（同一 block
- * index、同一类型），削减 `assistant/chunk` 事件量；不改渲染、不改事件
- * 语义与线上协议。
+ * v0.2.0 只新增「实验性配置面」（全部默认关闭，且不改变任何数据流行为）：
+ * - experimental.replaceTrajectoryView：客户端替换轨迹视图（见
+ *   src/client/trajectory.ts，本侧只存配置）；
+ * - experimental.chatContainment：客户端聊天区渲染提示（本侧只存配置）；
+ * - experimental.rowManager：运行时按白名单禁用/启用官方行（组合层操作，
+ *   经 loader 的 Entry.update + 树持久化，重启后保持）。
  *
- * 配置：导出与 Config 同名的 Schemastery schema（loader 校验组合行 config
- * 并填默认值）；settings 命名空间 `dsh-pref-kit` 作为持久层（宿主内部读写），
- * set 写持久层并热生效。
+ * Remote 端点由 typert-loader 依据 exports["./typert"] 工件自动注册进
+ * typert 注册表；get 读全量配置，set 是 0.1.0 导线（只改 windowMs），
+ * setExperimental 写实验项（含行管理即时生效）。
  */
 import z from '@deepseek-ai/schemastery'
 import { settingsNamespace } from '@deepseek-ai/dsh-settings'
@@ -23,10 +25,30 @@ import type { PluginContext, StreamChunk } from '../types'
 /** 组合行 config（官方约定：loader 按同名 schema 校验并填默认值）。 */
 export interface Config {
   windowMs?: number
+  experimental?: {
+    replaceTrajectoryView?: boolean
+    chatContainment?: boolean
+    rowManager?: {
+      enabled?: boolean
+      disabledRows?: string[]
+    }
+  }
 }
 
 export const Config = z.object({
   windowMs: z.number().min(0).max(200).default(30),
+  experimental: z
+    .object({
+      replaceTrajectoryView: z.boolean().default(false),
+      chatContainment: z.boolean().default(false),
+      rowManager: z
+        .object({
+          enabled: z.boolean().default(false),
+          disabledRows: z.array(z.string()).default([]),
+        })
+        .default({ enabled: false, disabledRows: [] }),
+    })
+    .default({ replaceTrajectoryView: false, chatContainment: false, rowManager: { enabled: false, disabledRows: [] } }),
 })
 
 const SETTINGS_NS = settingsNamespace('dsh-pref-kit')
@@ -34,25 +56,52 @@ const WINDOW_MIN_MS = 0
 const WINDOW_MAX_MS = 200
 const WINDOW_DEFAULT_MS = 30
 
+/** 行管理白名单（运行时允许禁用的官方行；核心行不可出现在此）。 */
+const ROW_ALLOWLIST = [
+  'ui-trajectory',
+  'session-telemetry-otel',
+  'token-meter',
+  'session-stats',
+  'session-projection-cache',
+  'session-query-sqlite',
+]
+
 const clampWindow = (value: number): number =>
   Math.min(WINDOW_MAX_MS, Math.max(WINDOW_MIN_MS, Math.round(value)))
 
-/** settings 命名空间 scope 的最小面（本插件只用这些）。 */
+/** settings 命名空间 scope 的最小面（本插件只用这些；update 入参为局部补丁）。 */
 interface DurableScope {
-  update(patch: Config): void
+  update(patch: object): void
   get(): Config
   watch(callback: () => void): () => void
+}
+
+/** loader 条目运行时所需要的最小面。 */
+interface LoaderEntry {
+  options: { id?: string; name?: string; disabled?: boolean }
+  update(patch: { disabled?: boolean }): Promise<unknown>
+  parent: { tree: { write(): unknown } }
 }
 
 export default class PrefKitPlugin extends TypertRemoteService {
   static inject = ['timer'] as string[]
 
   private windowMs: number
+  private experimental: Required<NonNullable<Config['experimental']>>
   private durable: DurableScope | undefined
+  private rowStates = new Map<string, boolean>()
 
   constructor(ctx: Context, config?: Config) {
     super(ctx, 'prefKit')
     this.windowMs = clampWindow(config?.windowMs ?? WINDOW_DEFAULT_MS)
+    this.experimental = {
+      replaceTrajectoryView: config?.experimental?.replaceTrajectoryView ?? false,
+      chatContainment: config?.experimental?.chatContainment ?? false,
+      rowManager: {
+        enabled: config?.experimental?.rowManager?.enabled ?? false,
+        disabledRows: config?.experimental?.rowManager?.disabledRows ?? [],
+      },
+    }
     this.installCoalescer(ctx)
     this.installSettings(ctx, config)
     ctx.logger.info(`[dsh-pref-kit] llm/stream coalescer active, window = ${this.windowMs}ms`)
@@ -60,40 +109,109 @@ export default class PrefKitPlugin extends TypertRemoteService {
 
   @Remote('get')
   get(): Config {
-    return { windowMs: this.windowMs }
+    return { windowMs: this.windowMs, experimental: this.experimental }
   }
 
-  /** 导线字段 windowMs（由 typert.ts 清单声明），客户端发送 { args: { windowMs } }。 */
+  /** 0.1.0 导线：只改 windowMs。 */
   @Remote('set')
   set(windowMs?: number): Config {
     const next = clampWindow(Number(windowMs ?? this.windowMs))
-    this.durable?.update({ windowMs: next })
-    this.applyWindow(next)
-    return { windowMs: this.windowMs }
+    if (next !== this.windowMs) {
+      this.windowMs = next
+      this.persist()
+      this.ctx.logger.info(`[dsh-pref-kit] coalesce window = ${this.windowMs}ms`)
+    }
+    return this.get()
   }
 
-  private applyWindow(next: number): void {
-    if (next === this.windowMs) return
-    this.windowMs = next
-    this.ctx.logger.info(`[dsh-pref-kit] coalesce window = ${this.windowMs}ms`)
+  /** 写实验项；rowManager 的禁启用即时生效（组合层）。 */
+  @Remote('setExperimental')
+  setExperimental(patch?: Config['experimental']): Config {
+    const next = {
+      replaceTrajectoryView: patch?.replaceTrajectoryView ?? this.experimental.replaceTrajectoryView,
+      chatContainment: patch?.chatContainment ?? this.experimental.chatContainment,
+      rowManager: {
+        enabled: patch?.rowManager?.enabled ?? this.experimental.rowManager.enabled,
+        disabledRows: patch?.rowManager?.disabledRows ?? this.experimental.rowManager.disabledRows,
+      },
+    }
+    this.experimental = next
+    this.persist()
+    void this.applyRowManager()
+    this.ctx.logger.info(`[dsh-pref-kit] experimental updated (rowManager=${next.rowManager.enabled})`)
+    return this.get()
   }
 
-  /** 设置持久层（宿主内部读写，不受远程暴露白名单限制）；watch 热生效。 */
+  private persist(): void {
+    this.durable?.update({ windowMs: this.windowMs, experimental: this.experimental })
+  }
+
+  /** 设置持久层（宿主内部读写）；watch 热生效。 */
   private installSettings(ctx: Context, config?: Config): void {
     ctx.inject(['settings'], (sctx) => {
-      const scope = sctx.settings.register(SETTINGS_NS, Config, { base: config ?? {} })
+      // Schemastery 的 register base 类型要求嵌套对象全字段，运行时由 schema 填默认值。
+      const scope = sctx.settings.register(SETTINGS_NS, Config, { base: (config ?? {}) as never })
       this.durable = {
         get: () => scope.get(),
-        update: (patch) => scope.update(patch),
+        update: (patch) => scope.update(patch as never),
         watch: (cb) => scope.watch(cb),
       }
-      const adopt = (): void => this.applyWindow(clampWindow(Number(scope.get().windowMs ?? WINDOW_DEFAULT_MS)))
+      const adopt = (): void => {
+        const raw = scope.get()
+        const nextWindow = clampWindow(Number(raw.windowMs ?? WINDOW_DEFAULT_MS))
+        if (nextWindow !== this.windowMs) {
+          this.windowMs = nextWindow
+          this.ctx.logger.info(`[dsh-pref-kit] coalesce window = ${this.windowMs}ms`)
+        }
+        const exp = raw.experimental
+        if (exp !== undefined) {
+          this.experimental = {
+            replaceTrajectoryView: exp.replaceTrajectoryView ?? false,
+            chatContainment: exp.chatContainment ?? false,
+            rowManager: {
+              enabled: exp.rowManager?.enabled ?? false,
+              disabledRows: exp.rowManager?.disabledRows ?? [],
+            },
+          }
+          void this.applyRowManager()
+        }
+      }
       adopt()
       this.durable.watch(adopt)
     })
   }
 
-  /** llm/stream 合并器（同 index 同类 delta 合并、窗口计时冲刷、窗口 0 严格透传）。 */
+  /** E4 运行时行管理：按白名单 + 配置禁启用官方行（Entry.update + 树持久化）。 */
+  private async applyRowManager(): Promise<void> {
+    const loader = this.ctx.get('loader') as
+      | { entries(): Array<{ options?: { id?: string; name?: string; disabled?: boolean } }> }
+      | undefined
+    if (loader === undefined) return
+    const rowManager = this.experimental.rowManager
+    const wanted = new Map<string, boolean>()
+    for (const id of ROW_ALLOWLIST) wanted.set(id, false)
+    if (rowManager.enabled) {
+      for (const id of rowManager.disabledRows ?? []) {
+        if (ROW_ALLOWLIST.includes(id)) wanted.set(id, true)
+      }
+    }
+    for (const entry of loader.entries()) {
+      const id = entry.options?.id
+      if (id === undefined || !wanted.has(id)) continue
+      const disabled = wanted.get(id) === true
+      if (this.rowStates.get(id) === disabled) continue
+      try {
+        await (entry as unknown as LoaderEntry).update({ disabled })
+        ;(entry as unknown as LoaderEntry).parent?.tree.write()
+        this.rowStates.set(id, disabled)
+        this.ctx.logger.info(`[dsh-pref-kit] rowManager ${id} -> disabled=${disabled}`)
+      } catch (error) {
+        this.ctx.logger.error(`[dsh-pref-kit] rowManager failed for ${id}: ${String(error)}`)
+      }
+    }
+  }
+
+  /** llm/stream 合并器（0.1.0 策略：窗口合并，0 = 严格透传）。 */
   private installCoalescer(ctx: Context): void {
     const pctx = ctx as unknown as PluginContext
     const liveTimers = new Set<() => void>()
@@ -115,16 +233,19 @@ export default class PrefKitPlugin extends TypertRemoteService {
         // already fired — nothing to cancel
       }
     }
-    pctx.effect(() => () => {
-      for (const dispose of liveTimers) {
-        try {
-          dispose()
-        } catch {
-          // already fired — nothing to cancel
+    pctx.effect(
+      () => () => {
+        for (const dispose of liveTimers) {
+          try {
+            dispose()
+          } catch {
+            // already fired — nothing to cancel
+          }
         }
-      }
-      liveTimers.clear()
-    }, 'pref-kit: cancel held chunk timers')
+        liveTimers.clear()
+      },
+      'pref-kit: cancel held chunk timers',
+    )
 
     const coalesce = (upstream: AsyncIterable<StreamChunk>): AsyncIterable<StreamChunk> => {
       const queue: StreamChunk[] = []
@@ -162,7 +283,6 @@ export default class PrefKitPlugin extends TypertRemoteService {
       const pump = (async () => {
         try {
           for await (const chunk of upstream) {
-            // windowMs === 0 表示关闭合并：严格透传，不挂起任何 delta。
             const mergeable =
               this.windowMs > 0 &&
               chunk !== null &&
@@ -173,11 +293,7 @@ export default class PrefKitPlugin extends TypertRemoteService {
               const hasIndex = chunk.index !== undefined && chunk.index !== null
               const index = hasIndex ? (chunk.index as number) : 0
               const piece = typeof chunk.text === 'string' ? chunk.text : ''
-              // Consecutive deltas merge only within the same block index and kind.
-              if (
-                heldText !== null &&
-                (heldKind !== kind || heldHasIndex !== hasIndex || (hasIndex && heldIndex !== index))
-              ) {
+              if (heldText !== null && (heldKind !== kind || heldHasIndex !== hasIndex || (hasIndex && heldIndex !== index))) {
                 flushHeld()
               }
               heldKind = kind
@@ -217,8 +333,6 @@ export default class PrefKitPlugin extends TypertRemoteService {
                 // 可重新武装的唤醒回调：每次状态推进（入队 / done / error）都会
                 // 调用 attempt；能交付则结算（并把 wake 清空，避免陈旧回调在
                 // 后续 wakeUp 中重复消费队列），否则重新挂回 wake 等待下一次推进。
-                // 这保证空唤醒（flushHeld 在入队之前触发）不会消费掉挂起的
-                // next() 而不结算——否则流的第一个 block-start 就会永久挂起。
                 const attempt = (): void => {
                   if (error !== null) {
                     wake = null

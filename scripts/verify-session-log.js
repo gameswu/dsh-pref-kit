@@ -1,9 +1,9 @@
 // Verify session event integrity + coalescer effect on this session's log.
-const { createZstdDecompress } = require('node:zlib');
-const fs = require('node:fs');
+import { createZstdDecompress } from 'node:zlib';
+import { readFileSync } from 'node:fs';
 
 const file = process.argv[2];
-const buf = fs.readFileSync(file);
+const buf = readFileSync(file);
 
 // concatenated zstd frames: stream through createZstdDecompress
 const chunks = [];

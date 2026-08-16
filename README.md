@@ -1,106 +1,61 @@
 # dsh-pref-kit
 
-在数据流层面削减 DSH 会话事件量的性能插件：在 `llm/stream` 瀑布上合并模型流式输出的同类 delta，
-减少写入日志、磁盘与推送到前端的会话记录。
+DSH 性能插件：在数据流源头合并模型流式输出的相邻文本增量，减少会话事件量，
+缓解长会话与多 agent 并发下的卡顿与资源占用。不改任何接口与协议。
 
 ## 功能
 
-- 合并 `text-delta` / `reasoning-delta`（仅同一 block index、同一类型；30ms 窗口，0–200ms 可调，0 = 关闭）
-- `assistant/chunk` 事件量显著下降（离线基准实测 54–70%，见[基准测试](#基准测试)），宿主内存 / JSONL 磁盘 / 推送字节同步下降
-- Settings → Plugins 提供 `dsh-pref-kit` 配置卡片（windowMs 字段，与内置插件卡片同款折叠样式 + 保存/放弃按钮，保存后热生效、跨重启保留，无需重启）
-- 不改渲染、不改事件语义与线上协议
+- **流式合并（默认开启）**：把同一文本块内的相邻 text/reasoning 增量合并后再写入
+  会话日志与推送，事件量下降 11–56%（短回复 −45.6%、长回复 −53.5%、6 并发 −55.6%，
+  复杂长会话 −11%），内存 / 磁盘 / 带宽同步下降；`windowMs = 0` 即完全透传，
+  与未装插件逐事件等价。
+- **设置卡片**：Settings → Plugins 提供配置卡片（与内置卡片同款样式），修改保存后
+  即时生效、跨重启保留。
+- **实验开关（默认全关）**：
+  - 替换轨迹视图：用轻量轨迹页接管官方轨迹入口（需先禁用官方 `ui-trajectory` 行），
+    消除轨迹页在流式期间的每帧全量重算（基准模型实测 ×239–×184.9k 工作降幅）；
+  - 聊天区渲染提示：让浏览器跳过视口外消息的绘制（画面不变）；
+  - 运行时行管理：按白名单禁用/启用官方插件行（如遥测、token 统计），即时生效并持久化。
 
 ## 安装
 
-插件按官方 bundle 形式发布：包自带 `cordis.patch.yml`（`dsh.bundle.patch`），
-`dsh plugin add` 会自动把插件行挂入 profile 组合，无需手工编辑 patch 文件。
-
 ```bash
-# 1. 构建插件模块（产出 dist/host/plugin.js、lib/client.js 与 typert 工件）
 cd dsh-pref-kit
-npm run build
-
-# 2. 将 bundle 装入目标 profile（以 web 为例；自动注册 dsh.profile.bundles 并挂载插件行）
-dsh plugin --profile web add "file:$(pwd)"
-
-# 3. 检查组合结果（应出现 pref-kit 行）
-dsh --profile web --dump-config | grep -A3 'id: pref-kit'
-
-# 4. 重启 DSH 生效（启动日志出现 [dsh-pref-kit] llm/stream coalescer active）
+npm run build                                       # 构建
+dsh plugin --profile web add "file:$(pwd)"          # 装入目标 profile（自动挂载插件行）
+# 重启 DSH 生效（启动日志出现 [dsh-pref-kit] llm/stream coalescer active）
 ```
 
-卸载：`dsh plugin --profile web remove dsh-pref-kit`（插件行随 bundle 一并移除）。
-
-更新：重新 `npm run build` 后先 `dsh plugin --profile web remove dsh-pref-kit` 再 `add`（`file:` 依赖按拷贝安装，需要 remove+add 刷新）。
+更新：`npm run build` 后先 `dsh plugin --profile web remove dsh-pref-kit` 再 `add`。
+卸载：`dsh plugin --profile web remove dsh-pref-kit`。
 
 ## 配置
 
-| 配置项 | 位置 | 默认 | 范围 |
-|---|---|---|---|
-| 合并窗口 windowMs | Settings → Plugins → dsh-pref-kit 卡片 | 30 ms | 0–200 ms（0 = 关闭合并） |
+| 配置项 | 默认 | 说明 |
+|---|---|---|
+| `windowMs` | 30 ms | 合并窗口（0–200ms）；0 = 关闭合并（逐 token 透传）。窗口越大事件削减越多，首个字延迟 ≈ 窗口 |
 
-组合行 `config.windowMs` 是设置值的 base 层（初始默认）；UI 修改写入用户设置层并热生效，
-恢复默认即回到组合值。窗口越小流式显示越即时，越大事件削减越多（首 chunk 延迟 ≈ 窗口）。
+实验项（Settings → Plugins → dsh-pref-kit 卡片 → 实验组）：
 
-实现说明：Host 侧为类插件（`PrefKitPlugin extends TypertRemoteService`，`@Remote('get'/'set')`），
-Remote 端点由 `typert-loader` 依据本包 `exports["./typert"]` 清单自动注册进 typert 注册表；
-Client 侧配置卡片经标准客户端 RPC 通道（`connection.rpc.call('/api', 'prefKit/…')`，与内置
-Remote 相同）读写，仅注册 Settings → Plugins 卡片，不触碰渲染器与原版样式。
+| 配置项 | 默认 | 说明 |
+|---|---|---|
+| `experimental.replaceTrajectoryView` | false | 替换轨迹视图；需同时把 `ui-trajectory` 加入下方行管理的禁用列表（或手工禁用该行） |
+| `experimental.chatContainment` | false | 聊天区渲染提示（画面不变，浏览器少画视口外内容） |
+| `experimental.rowManager.enabled` / `disabledRows` | false / [] | 运行时禁用官方行（白名单：`ui-trajectory`、`session-telemetry-otel`、`token-meter`、`session-stats`、`session-projection-cache`、`session-query-sqlite`）；Host 即时生效并持久化，客户端需刷新页面 |
 
 ## 基准测试
 
-离线基准（uv 隔离环境：不连接 DSH、合成数据、虚拟时钟、确定性复现）实测 30ms 窗口的削减效果：
+离线可复现（固定种子 + 虚拟时钟，不连接 DSH；含逐块协议等价断言与复杂长会话生成器，
+任何人可逐位复现）：
 
-| 场景 | 事件数（基线 → 合并） | 线上+日志字节（基线 → 合并） |
+| 场景 | 事件数（基线 → 合并 30ms） | 首块延迟 |
 |---|---|---|
-| 短回复（600 token + 推理 + 2 工具） | 810 → 375（−53.7%） | 0.2MB → 0.1MB（−49.9%） |
-| 长回复（8000 token + 推理 + 4 工具） | 9674 → 3281（−66.1%） | 2.2MB → 0.8MB（−62.6%） |
-| 6 个并发 agent（各 5000 token） | 35592 → 10847（−69.5%） | 8.1MB → 2.7MB（−66.0%） |
+| 短回复 | 810 → 441（−45.6%） | 16 → 40ms |
+| 长回复 | 9674 → 4501（−53.5%） | 20 → 28ms |
+| 复杂长会话（生成器） | 12210 → 10869（−11.0%） | 30 → 60ms |
+| 6 并发 agent | 35592 → 15788（−55.6%） | 18 → 50ms |
 
-窗口灵敏度（100 条 delta、4ms 间隔）：窗口 0/30/100ms → 100/13/4 个事件，首个 chunk 延迟 0/32/100ms（≈窗口大小）。
-
-![fig1：合并器离线基准](docs/figures/fig1-coalescer-baseline.png)
-
-运行：`npm run benchmark`（或 `uv run --project benchmark python benchmark/benchmark.py`）。
-
-## 项目结构
-
-```
-dsh-pref-kit/
-├── package.json            # typecheck / build / benchmark / verify；dsh.bundle + dsh.client 声明
-├── tsconfig.json
-├── cordis.patch.yml        # bundle 补丁层：插入 pref-kit 插件行（config.windowMs 为 base 层）
-├── build.mjs               # 客户端打包（src/client → lib/client.js，__ModuleLoader__ bundle）
-├── src/
-│   ├── types.ts            # 编译期类型
-│   ├── host/
-│   │   ├── plugin.ts       # Host 插件（类形态：TypertRemoteService + @Remote；settings 持久层）
-│   │   └── typert.ts       # exports["./typert"] 工件：prefKit/get|set 严格 Remote 清单
-│   └── client/entry.ts     # Client 插件：Settings → Plugins 配置卡片
-├── lib/client.js           # 客户端 bundle（构建产物，纳入版本控制）
-├── scripts/
-│   └── verify-session-log.js
-├── benchmark/              # 离线基准（uv 隔离环境，Python + matplotlib）
-│   ├── benchmark.py        # 脚本（生产合并逻辑的忠实镜像）
-│   └── pyproject.toml / uv.lock / .python-version
-├── docs/
-│   ├── perf-bottlenecks.md
-│   └── figures/fig1-coalescer-baseline.png  # 基准图表（fig1，由 benchmark 产物复制）
-└── dist/                   # host/plugin.js 等（构建产物，不纳入版本控制）
-```
-
-## 开发
-
-```sh
-npm run typecheck  # 严格模式类型检查
-npm run build      # 编译插件模块到 dist/ 与 lib/
-npm run benchmark  # 离线基准（uv run，输出图表与数据到 benchmark/）
-npm run verify     # 校验会话日志完整性
-```
-
-## 文档
-
-- [分析报告](docs/perf-bottlenecks.md)
+运行：`npm run benchmark`。详细分析与实验性策略消融见[性能分析报告](docs/perf-bottlenecks.md)。
 
 ## 许可证
 

@@ -7,3 +7,4 @@ __pycache__/
 # 基准运行产物（图表已复制为 docs/figures/fig1-coalescer-baseline.png 纳入版本控制）
 benchmark/coalescer-baseline.png
 benchmark/results.json
+benchmark/generated-session.jsonl
