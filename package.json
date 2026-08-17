@@ -1,7 +1,7 @@
 {
   "name": "dsh-pref-kit",
-  "version": "0.2.0",
-  "description": "DSH performance mitigation plugin: llm/stream chunk coalescing + emission rate limiting (regular), and experimental trajectory-view replacement / chat rendering hints, with a Settings -> Plugins config card.",
+  "version": "0.2.1",
+  "description": "DSH performance plugin: llm/stream chunk coalescing (regular) and experimental trajectory-view replacement / chat rendering hints / runtime row management, with a Settings -> Plugins config card.",
   "license": "MIT",
   "type": "module",
   "repository": {

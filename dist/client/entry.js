@@ -323,7 +323,10 @@ function apply(ctx) {
     injectCardCss();
     ctx.effect(() => ctx.locale.register(LOCALE_NS, { zh, en }), 'dsh-pref-kit: settings section dictionaries');
     ctx.effect(() => ctx.locale.register(TRAJECTORY_NS, { zh: trajectoryZh, en: trajectoryEn }), 'dsh-pref-kit: trajectory view dictionaries');
-    ctx.slots.inject('settings.plugin.item', () => ctx.slots.register({ name: 'settings.plugin.item', id: 'pref-kit', order: 5, locale: LOCALE_NS }, Card));
+    ctx.slots.inject('settings.plugin.item', () => 
+    // DSH 0.1.0-rc.7：settings.plugin.item 改为按 settings 命名空间分派的
+    // keyed 槽位（key = 卡片所编辑的命名空间），不再使用 id/order。
+    ctx.slots.register({ name: 'settings.plugin.item', key: 'dsh-pref-kit', locale: LOCALE_NS }, Card));
     // 启动时按持久化配置应用实验项（轨迹替换 / 聊天区渲染提示）。
     void fetchConfig().then((config) => {
         if (config !== null)
