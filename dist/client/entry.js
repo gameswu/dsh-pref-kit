@@ -14,7 +14,6 @@
  * exports["./typert"] 清单自动注册）。
  */
 import { createElement as h, useEffect, useMemo, useState } from 'react';
-import { IconChevronDownOutline14 } from '@deepseek-ai/dsh-client-ui-primitives';
 import { TRAJECTORY_NS, originalTrajectoryPresent, setTrajectoryReplacement, trajectoryEn, trajectoryZh } from './trajectory';
 const name = 'dsh-pref-kit';
 const inject = ['slots', 'connection', 'locale', 'sessions'];
@@ -126,6 +125,23 @@ function injectCardCss() {
     tag.textContent = CARD_CSS;
     document.head.appendChild(tag);
 }
+/** 内联展开箭头（0.1.2-alpha.2 起官方不再提供 dsh-client-ui-primitives 包）。 */
+function Chevron(props) {
+    return h('svg', {
+        viewBox: '0 0 14 14',
+        width: 14,
+        height: 14,
+        fill: 'none',
+        className: props.open ? 'pk-chevron pk-chevron-open' : 'pk-chevron',
+        'aria-hidden': true,
+    }, h('path', {
+        d: 'M3 5l4 4 4-4',
+        stroke: 'currentColor',
+        strokeWidth: 1.5,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+    }));
+}
 const DEFAULT_CONFIG = {
     windowMs: 30,
     experimental: {
@@ -233,7 +249,7 @@ function Card(props) {
         'aria-expanded': open,
         'aria-label': `${t(open ? 'card.collapse' : 'card.expand')}: ${t('card.name')}`,
         onClick: () => setOpen(!open),
-    }, h('span', { className: 'pk-head-text' }, h('span', { className: 'pk-name' }, t('card.name')), h('span', { className: 'pk-desc' }, t('card.description'))), dirty ? h('span', { className: 'pk-pending' }, t('unsaved')) : null, h(IconChevronDownOutline14, { className: open ? 'pk-chevron pk-chevron-open' : 'pk-chevron', size: 14 })), open
+    }, h('span', { className: 'pk-head-text' }, h('span', { className: 'pk-name' }, t('card.name')), h('span', { className: 'pk-desc' }, t('card.description'))), dirty ? h('span', { className: 'pk-pending' }, t('unsaved')) : null, h(Chevron, { open })), open
         ? h('div', { className: 'pk-body' }, h('div', { className: 'pk-section-title' }, t('section.regular')), h('div', { className: 'pk-field' }, h('label', { className: 'pk-label', htmlFor: 'pk-window-ms' }, t('field.windowMs')), h('input', {
             id: 'pk-window-ms',
             className: invalidWindow ? 'pk-input pk-input-invalid' : 'pk-input',

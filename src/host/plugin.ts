@@ -17,7 +17,6 @@
  * setExperimental 写实验项（含行管理即时生效）。
  */
 import z from '@deepseek-ai/schemastery'
-import { settingsNamespace } from '@deepseek-ai/dsh-settings'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PluginContext, StreamChunk } from '../types'
@@ -51,7 +50,9 @@ export const Config = z.object({
     .default({ replaceTrajectoryView: false, chatContainment: false, rowManager: { enabled: false, disabledRows: [] } }),
 })
 
-const SETTINGS_NS = settingsNamespace('dsh-pref-kit')
+// 0.1.2-alpha.2 起 dsh-settings 不再导出 settingsNamespace 助手：
+// 命名空间按同一文法（^[a-z][a-z0-9-]*$）直接以字符串注册。
+const SETTINGS_NS = 'dsh-pref-kit'
 const WINDOW_MIN_MS = 0
 const WINDOW_MAX_MS = 200
 const WINDOW_DEFAULT_MS = 30
@@ -149,8 +150,12 @@ export default class PrefKitPlugin extends TypertRemoteService {
   /** 设置持久层（宿主内部读写）；watch 热生效。 */
   private installSettings(ctx: Context, config?: Config): void {
     ctx.inject(['settings'], (sctx) => {
+      // cordis 4.0.2 的 Context 类型不再带任意服务属性：显式 get。
+      const settings = sctx.get('settings') as unknown as {
+        register(ns: string, schema: unknown, options?: Record<string, unknown>): DurableScope
+      }
       // Schemastery 的 register base 类型要求嵌套对象全字段，运行时由 schema 填默认值。
-      const scope = sctx.settings.register(SETTINGS_NS, Config, { base: (config ?? {}) as never })
+      const scope = settings.register(SETTINGS_NS, Config, { base: (config ?? {}) as never })
       this.durable = {
         get: () => scope.get(),
         update: (patch) => scope.update(patch as never),

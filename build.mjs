@@ -33,7 +33,7 @@ await build({
   format: 'iife',
   platform: 'browser',
   target: 'es2020',
-  external: ['react', '@deepseek-ai/dsh-client-ui-primitives'],
+  external: ['react'],
   banner: { js: banner },
   footer: { js: footer },
   sourcemap: false,

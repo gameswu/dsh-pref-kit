@@ -1,6 +1,6 @@
 {
   "name": "dsh-pref-kit",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "DSH performance plugin: llm/stream chunk coalescing (regular) and experimental trajectory-view replacement / chat rendering hints / runtime row management, with a Settings -> Plugins config card.",
   "license": "MIT",
   "type": "module",
@@ -27,7 +27,8 @@
     },
     "client": {
       "inject": [
-        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-api-session-controller",
         "@deepseek-ai/dsh-client-connection",
         "@deepseek-ai/dsh-client-locale"
       ],

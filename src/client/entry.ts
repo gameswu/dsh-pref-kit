@@ -15,7 +15,6 @@
  */
 import { createElement as h, useEffect, useMemo, useState } from 'react'
 import type { ChangeEvent, ReactNode } from 'react'
-import { IconChevronDownOutline14 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { TRAJECTORY_NS, originalTrajectoryPresent, setTrajectoryReplacement, trajectoryEn, trajectoryZh } from './trajectory'
 
 /** build.mjs banner 注入的模块包装变量（loader factory 内的 CJS 风格 exports）。 */
@@ -178,6 +177,28 @@ function injectCardCss(): void {
   document.head.appendChild(tag)
 }
 
+/** 内联展开箭头（0.1.2-alpha.2 起官方不再提供 dsh-client-ui-primitives 包）。 */
+function Chevron(props: { open: boolean }): ReactNode {
+  return h(
+    'svg',
+    {
+      viewBox: '0 0 14 14',
+      width: 14,
+      height: 14,
+      fill: 'none',
+      className: props.open ? 'pk-chevron pk-chevron-open' : 'pk-chevron',
+      'aria-hidden': true,
+    },
+    h('path', {
+      d: 'M3 5l4 4 4-4',
+      stroke: 'currentColor',
+      strokeWidth: 1.5,
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+    }),
+  )
+}
+
 /* ------------------------------ 卡片 ------------------------------ */
 
 interface Draft {
@@ -324,7 +345,7 @@ function Card(props: CardProps): ReactNode {
         h('span', { className: 'pk-desc' }, t('card.description')),
       ),
       dirty ? h('span', { className: 'pk-pending' }, t('unsaved')) : null,
-      h(IconChevronDownOutline14, { className: open ? 'pk-chevron pk-chevron-open' : 'pk-chevron', size: 14 }),
+      h(Chevron, { open }),
     ),
     open
       ? h(
