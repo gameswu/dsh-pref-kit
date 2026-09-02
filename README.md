@@ -3,6 +3,8 @@
 DSH 性能插件：在数据流源头合并模型流式输出的相邻文本增量，减少会话事件量，
 缓解长会话与多 agent 并发下的卡顿与资源占用。不改任何接口与协议。
 
+当前版本 **v0.4.0**，要求 DSH **>= 0.1.2-alpha.5**（Cordis >= 4.0.2，Node >= 20）。
+
 ## 功能
 
 - **流式合并（默认开启）**：把同一文本块内的相邻 text/reasoning 增量合并后再写入
@@ -41,7 +43,7 @@ dsh plugin --profile web add "file:$(pwd)"          # 装入目标 profile（自
 |---|---|---|
 | `experimental.replaceTrajectoryView` | false | 替换轨迹视图；需同时把 `ui-trajectory` 加入下方行管理的禁用列表（或手工禁用该行） |
 | `experimental.chatContainment` | false | 聊天区渲染提示（画面不变，浏览器少画视口外内容） |
-| `experimental.rowManager.enabled` / `disabledRows` | false / [] | 运行时禁用官方行（白名单：`ui-trajectory`、`session-telemetry-otel`、`token-meter`、`session-stats`、`session-projection-cache`、`session-query-sqlite`）；Host 即时生效并持久化，客户端需刷新页面 |
+| `experimental.rowManager.enabled` / `disabledRows` | false / [] | 运行时禁用官方行（白名单：`ui-trajectory`、`session-telemetry-otel`、`token-meter`、`session-stats`、`session-projection-cache`）；Host 即时生效并持久化，客户端需刷新页面。alpha.5：`session-query-sqlite` 已是 base 中唯一的 `ctx.sessionQuery` provider（schema 默认 `openAt: startup`，base/web 组合将其覆盖为 `never`，不打开 SQLite），不可安全停用；旧的 `session-persistence-sqlite` 后端已移除 |
 
 ## 基准测试
 

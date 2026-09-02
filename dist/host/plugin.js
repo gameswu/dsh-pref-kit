@@ -33,7 +33,7 @@ var __esDecorate = (this && this.__esDecorate) || function (ctor, descriptorIn, 
     done = true;
 };
 /**
- * dsh-pref-kit · Host 插件（类形态，官方约定）v0.2.0。
+ * dsh-pref-kit · Host 插件（类形态，官方约定）v0.4.0。
  *
  * 数据流策略与 0.1.0 一致：`llm/stream` 瀑布上合并同 index 同类
  * text/reasoning delta（窗口 windowMs，0 = 严格透传）；不改事件字段、
@@ -52,6 +52,8 @@ var __esDecorate = (this && this.__esDecorate) || function (ctor, descriptorIn, 
  */
 import z from '@deepseek-ai/schemastery';
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
+import { buildWantedRows } from '../shared/rows.js';
+import { applyRowManagerToLoader, normalizeAndPersistRowManagerDisabledRows, normalizeRowManagerDisabledRows } from './row-manager.js';
 export const Config = z.object({
     windowMs: z.number().min(0).max(200).default(30),
     experimental: z
@@ -73,15 +75,11 @@ const SETTINGS_NS = 'dsh-pref-kit';
 const WINDOW_MIN_MS = 0;
 const WINDOW_MAX_MS = 200;
 const WINDOW_DEFAULT_MS = 30;
-/** 行管理白名单（运行时允许禁用的官方行；核心行不可出现在此）。 */
-const ROW_ALLOWLIST = [
-    'ui-trajectory',
-    'session-telemetry-otel',
-    'token-meter',
-    'session-stats',
-    'session-projection-cache',
-    'session-query-sqlite',
-];
+// 行管理策略（ROW_ALLOWLIST / RETIRED_FORCE_ENABLED_ROWS / 归一化 /
+// wanted 映射）由 ../shared/rows.ts 与客户端卡片共享，避免两端白名单漂移。
+// alpha.5 审计：session-query-sqlite 的 schema 默认 openAt 是 startup，但
+// base/web 组合把它设为 never；它仍是唯一的 ctx.sessionQuery provider，
+// 不能被行管理器永久禁用，因此列入 RETIRED_FORCE_ENABLED_ROWS。
 const clampWindow = (value) => Math.min(WINDOW_MAX_MS, Math.max(WINDOW_MIN_MS, Math.round(value)));
 let PrefKitPlugin = (() => {
     var _a;
@@ -95,17 +93,19 @@ let PrefKitPlugin = (() => {
                 super(ctx, 'prefKit');
                 this.windowMs = __runInitializers(this, _instanceExtraInitializers);
                 this.rowStates = new Map();
+                this.rowManagerQueue = Promise.resolve();
                 this.windowMs = clampWindow(config?.windowMs ?? WINDOW_DEFAULT_MS);
                 this.experimental = {
                     replaceTrajectoryView: config?.experimental?.replaceTrajectoryView ?? false,
                     chatContainment: config?.experimental?.chatContainment ?? false,
                     rowManager: {
                         enabled: config?.experimental?.rowManager?.enabled ?? false,
-                        disabledRows: config?.experimental?.rowManager?.disabledRows ?? [],
+                        disabledRows: normalizeRowManagerDisabledRows(config?.experimental?.rowManager?.disabledRows ?? []).disabledRows,
                     },
                 };
                 this.installCoalescer(ctx);
                 this.installSettings(ctx, config);
+                void this.applyRowManager();
                 ctx.logger.info(`[dsh-pref-kit] llm/stream coalescer active, window = ${this.windowMs}ms`);
             }
             get() {
@@ -123,12 +123,14 @@ let PrefKitPlugin = (() => {
             }
             /** 写实验项；rowManager 的禁启用即时生效（组合层）。 */
             setExperimental(patch) {
+                const rawDisabledRows = patch?.rowManager?.disabledRows ?? this.experimental.rowManager.disabledRows ?? [];
+                const normalized = normalizeRowManagerDisabledRows(rawDisabledRows);
                 const next = {
                     replaceTrajectoryView: patch?.replaceTrajectoryView ?? this.experimental.replaceTrajectoryView,
                     chatContainment: patch?.chatContainment ?? this.experimental.chatContainment,
                     rowManager: {
                         enabled: patch?.rowManager?.enabled ?? this.experimental.rowManager.enabled,
-                        disabledRows: patch?.rowManager?.disabledRows ?? this.experimental.rowManager.disabledRows,
+                        disabledRows: normalized.disabledRows,
                     },
                 };
                 this.experimental = next;
@@ -138,7 +140,12 @@ let PrefKitPlugin = (() => {
                 return this.get();
             }
             persist() {
-                this.durable?.update({ windowMs: this.windowMs, experimental: this.experimental });
+                const durable = this.durable;
+                if (durable === undefined)
+                    return;
+                void durable.update({ windowMs: this.windowMs, experimental: this.experimental }).catch((error) => {
+                    this.ctx.logger.error(`[dsh-pref-kit] persist failed: ${String(error)}`);
+                });
             }
             /** 设置持久层（宿主内部读写）；watch 热生效。 */
             installSettings(ctx, config) {
@@ -161,15 +168,21 @@ let PrefKitPlugin = (() => {
                         }
                         const exp = raw.experimental;
                         if (exp !== undefined) {
+                            let shouldPersist = false;
+                            const disabledRows = normalizeAndPersistRowManagerDisabledRows(exp.rowManager?.disabledRows ?? [], () => {
+                                shouldPersist = true;
+                            });
                             this.experimental = {
                                 replaceTrajectoryView: exp.replaceTrajectoryView ?? false,
                                 chatContainment: exp.chatContainment ?? false,
                                 rowManager: {
                                     enabled: exp.rowManager?.enabled ?? false,
-                                    disabledRows: exp.rowManager?.disabledRows ?? [],
+                                    disabledRows,
                                 },
                             };
                             void this.applyRowManager();
+                            if (shouldPersist)
+                                this.persist();
                         }
                     };
                     adopt();
@@ -177,37 +190,16 @@ let PrefKitPlugin = (() => {
                 });
             }
             /** E4 运行时行管理：按白名单 + 配置禁启用官方行（Entry.update + 树持久化）。 */
-            async applyRowManager() {
+            applyRowManager() {
+                const run = this.rowManagerQueue.then(() => this.applyRowManagerNow());
+                this.rowManagerQueue = run.catch(() => { });
+                return run;
+            }
+            async applyRowManagerNow() {
                 const loader = this.ctx.get('loader');
-                if (loader === undefined)
-                    return;
                 const rowManager = this.experimental.rowManager;
-                const wanted = new Map();
-                for (const id of ROW_ALLOWLIST)
-                    wanted.set(id, false);
-                if (rowManager.enabled) {
-                    for (const id of rowManager.disabledRows ?? []) {
-                        if (ROW_ALLOWLIST.includes(id))
-                            wanted.set(id, true);
-                    }
-                }
-                for (const entry of loader.entries()) {
-                    const id = entry.options?.id;
-                    if (id === undefined || !wanted.has(id))
-                        continue;
-                    const disabled = wanted.get(id) === true;
-                    if (this.rowStates.get(id) === disabled)
-                        continue;
-                    try {
-                        await entry.update({ disabled });
-                        entry.parent?.tree.write();
-                        this.rowStates.set(id, disabled);
-                        this.ctx.logger.info(`[dsh-pref-kit] rowManager ${id} -> disabled=${disabled}`);
-                    }
-                    catch (error) {
-                        this.ctx.logger.error(`[dsh-pref-kit] rowManager failed for ${id}: ${String(error)}`);
-                    }
-                }
+                const wanted = buildWantedRows(rowManager.enabled ? (rowManager.disabledRows ?? []) : []);
+                await applyRowManagerToLoader(loader, wanted, this.rowStates, this.ctx.logger);
             }
             /** llm/stream 合并器（0.1.0 策略：窗口合并，0 = 严格透传）。 */
             installCoalescer(ctx) {

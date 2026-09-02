@@ -1,13 +1,15 @@
 /**
- * dsh-pref-kit · 实验性轨迹视图替换（v0.2.0，默认关闭）。
+ * dsh-pref-kit · 实验性轨迹视图替换（v0.4.0，默认关闭）。
  *
- * 依赖契约（见 docs/trajectory-replacement-survey.md）：
+ * 依赖契约（alpha.5）：
  * - 注册 `conversation.view` 条目 id = "trajectory"（聊天/工具卡的
  *   inspectCall 硬编码 setView("trajectory")，必须同名接管）；
  * - 根元素带 `data-conversation-composer-overlay`（dsh-plugin-background
  *   的轨迹壁纸以该属性定位面板）；
- * - 实现 inspect 三件套：收 `inspect`（{callId}）→ 定位调用 → 回调
- *   `onInspectDone()`。
+ * - owner props：新宿主传 `viewRequest`（{view,focus}）+ `completeViewRequest`；
+ *   旧宿主传 `inspect`（{callId}）+ `onInspectDone`，两者都保留兼容；
+ * - 会话数据：alpha.5 经 `useConversation(s => s.views.get('chat')?.legacy)`；
+ *   旧宿主退回 `useSession(s => s.chat?.legacy)`。
  *
  * 数据源：会话快照的 `chat.legacy`（结构身份在流式期间稳定——增量更新
  * 只发生在节点增删/状态翻转时；流式文本走 `partial`，由尾部小组件单独
@@ -21,7 +23,7 @@ import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
 interface SlotEntry {
-  options?: { id?: string }
+  options?: { id?: string; locale?: string }
 }
 
 interface TrajectoryCtx {
@@ -38,7 +40,11 @@ export const TRAJECTORY_NS = 'trajectory.dsh-pref-kit'
 
 /** 原版轨迹条目是否仍在视图环中（决定我们是否接管 id）。 */
 export function originalTrajectoryPresent(ctx: TrajectoryCtx): boolean {
-  return ctx.slots.entries('conversation.view').some((entry) => entry.options?.id === 'trajectory')
+  // 排除本插件自己注册的 "trajectory"（同 id、不同 locale）；否则第二次
+  // 配置热应用会把已注册的替代视图误判为官方行并立即注销。
+  return ctx.slots.entries('conversation.view').some(
+    (entry) => entry.options?.id === 'trajectory' && entry.options?.locale !== TRAJECTORY_NS,
+  )
 }
 
 let registeredDispose: (() => void) | null = null
@@ -75,12 +81,31 @@ export function setTrajectoryReplacement(ctx: TrajectoryCtx, enabled: boolean): 
 
 /* ---------------------------------- 视图 ---------------------------------- */
 
+type SnapshotSelector = (snapshot: Record<string, unknown>) => unknown
+type SnapshotHook = (selector: SnapshotSelector) => unknown
+
+interface ConversationViewRequestLike {
+  view?: string
+  focus?: string
+}
+
 interface ViewProps {
   t: (key: string) => string
-  useSession: (selector: (snapshot: Record<string, unknown>) => unknown) => unknown
-  inspect: { callId?: string } | null
-  onInspectDone: () => void
-  loadOlder: () => void
+  useSession: SnapshotHook
+  /** alpha.5 target-neutral Conversation hook; absent on pre-alpha.5 hosts. */
+  useConversation?: SnapshotHook
+  /** alpha.5 owner props: one-shot focus request and its acknowledgement. */
+  viewRequest?: ConversationViewRequestLike | null
+  completeViewRequest?: () => void
+  /** Legacy view owner props kept for pre-alpha.5 DSH fallbacks. */
+  inspect?: { callId?: string } | null
+  onInspectDone?: () => void
+  loadOlder: () => unknown
+}
+
+interface LegacyToolError {
+  name?: string
+  code?: string
 }
 
 interface LegacyNode {
@@ -92,13 +117,24 @@ interface LegacyNode {
   content?: Array<{ type?: string; text?: string }>
   blocks?: Array<{ type?: string; text?: string }>
   name?: string
+  args?: string | null
   callId?: string
+  call?: { name?: string; argsRaw?: string } | null
   argsRaw?: string
   result?: string
-  error?: string | null
+  error?: string | LegacyToolError | null
+  isError?: boolean
+  message?: string
+  summary?: string | null
   callTime?: number | null
   time?: number
   usage?: unknown
+}
+
+interface ChatLegacySlice {
+  nodes?: LegacyNode[]
+  runningCalls?: RunningCall[]
+  partial?: { turn?: number; step?: number; blocks?: Array<{ type?: string; text?: string }> } | null
 }
 
 interface RunningCall {
@@ -141,6 +177,40 @@ const nodeText = (node: LegacyNode): string => {
   return fromBlocks
 }
 
+const toolNameOf = (node: LegacyNode): string => node.call?.name ?? node.name ?? 'tool'
+
+const toolArgsOf = (node: LegacyNode): string | undefined => node.call?.argsRaw ?? node.argsRaw
+
+const errorLabelOf = (error: LegacyNode['error']): string => {
+  if (typeof error === 'string') return error
+  if (error !== undefined && error !== null && typeof error === 'object') {
+    const name = typeof error.name === 'string' && error.name !== '' ? error.name : 'error'
+    return typeof error.code === 'string' && error.code !== '' ? `${name} (${error.code})` : name
+  }
+  return ''
+}
+
+/** 从 alpha.5 ConversationSnapshot 或旧版 SessionSnapshot 中取 chat legacy 切片。 */
+const legacyOf = (snapshot: Record<string, unknown>): ChatLegacySlice | null => {
+  const views = (snapshot as { views?: { get?: (target: string) => unknown } }).views
+  if (views !== undefined && typeof views.get === 'function') {
+    const chat = views.get('chat') as { legacy?: ChatLegacySlice } | null | undefined
+    if (chat?.legacy !== undefined) return chat.legacy
+  }
+  const chat = (snapshot as { chat?: { legacy?: ChatLegacySlice } }).chat
+  return chat?.legacy ?? null
+}
+
+/** 会话生命周期内 DSH 版本固定：alpha.5+ 有 useConversation，旧宿主退回 useSession。 */
+function useLegacySelector(
+  useSession: SnapshotHook,
+  useConversation: SnapshotHook | undefined,
+  selector: (legacy: ChatLegacySlice | null) => unknown,
+): unknown {
+  const pick: SnapshotSelector = (snapshot) => selector(legacyOf(snapshot))
+  return useConversation !== undefined ? useConversation(pick) : useSession(pick)
+}
+
 const rowOf = (node: LegacyNode, index: number): Row | null => {
   switch (node.kind) {
     case 'assistant':
@@ -153,22 +223,31 @@ const rowOf = (node: LegacyNode, index: number): Row | null => {
       }
     case 'user':
       return { key: `u-${node.seq ?? index}`, kind: 'user', text: preview(nodeText(node)) }
-    case 'tool-result':
+    case 'tool-result': {
+      const resultText = asText(node.content) || asText(node.result)
+      const failed = node.isError === true || (node.error !== undefined && node.error !== null)
+      const errorText = failed ? errorLabelOf(node.error) : ''
       return {
         key: `t-${node.seq ?? index}`,
         kind: 'tool',
         turn: node.turn,
         callId: node.callId,
-        toolName: node.name ?? 'tool',
-        ok: node.error === undefined || node.error === null,
-        text: preview(node.error ?? asText(node.result) ?? ''),
-        detail: node.argsRaw,
+        toolName: toolNameOf(node),
+        ok: !failed,
+        text: preview(failed ? (errorText !== '' ? errorText : resultText) : resultText),
+        detail: toolArgsOf(node),
       }
+    }
     case 'turn-error':
+      return { key: `e-${node.seq ?? index}`, kind: 'system', text: node.message ?? node.kind ?? '' }
     case 'turn-max-tokens':
       return { key: `e-${node.seq ?? index}`, kind: 'system', text: node.kind ?? '' }
     case 'command':
-      return { key: `c-${node.seq ?? index}`, kind: 'system', text: `command: ${node.name ?? ''}` }
+      return {
+        key: `c-${node.seq ?? index}`,
+        kind: 'system',
+        text: `command: ${node.name ?? ''}${node.args !== undefined ? ` ${node.args}` : ''}`,
+      }
     case 'compaction':
     case 'steering':
     case 'context':
@@ -214,11 +293,13 @@ function injectViewCss(): void {
   document.head.appendChild(tag)
 }
 
-function StreamingTail(props: { useSession: ViewProps['useSession'] }): ReactNode {
-  const partial = props.useSession(
-    (snapshot) => (snapshot as { chat?: { legacy?: { partial?: { turn?: number; step?: number; blocks?: Array<{ type?: string; text?: string }> } | null } } }).chat?.legacy?.partial ?? null,
+function StreamingTail(props: Pick<ViewProps, 'useSession' | 'useConversation'>): ReactNode {
+  const partial = useLegacySelector(
+    props.useSession,
+    props.useConversation,
+    (legacy) => legacy?.partial ?? null,
   ) as { turn?: number; step?: number; blocks?: Array<{ type?: string; text?: string }> } | null
-  if (partial === null) return null
+  if (partial === null || partial === undefined) return null
   const text = partial.blocks?.map((block) => asText(block?.text ?? '')).join('') ?? ''
   if (text.trim() === '') return null
   return h(
@@ -272,45 +353,48 @@ function Row(props: { row: Row }): ReactNode {
 }
 
 function TrajectoryReplacementView(props: ViewProps): ReactNode {
-  const { t, useSession, inspect, onInspectDone, loadOlder } = props
+  const { t, useSession, useConversation, loadOlder } = props
   injectViewCss()
-  const snapshot = {
-    nodes: useSession(
-      (s) => (s as { chat?: { legacy?: { nodes?: LegacyNode[] } } }).chat?.legacy?.nodes ?? [],
-    ) as LegacyNode[],
-    running: useSession(
-      (s) => (s as { chat?: { legacy?: { runningCalls?: RunningCall[] } } }).chat?.legacy?.runningCalls ?? [],
-    ) as RunningCall[],
-    hasMore: useSession((s) => (s as { hasMore?: boolean }).hasMore ?? false) as boolean,
-    loadingOlder: useSession((s) => (s as { loadingOlder?: boolean }).loadingOlder ?? false) as boolean,
-  }
-  const rows = useMemo(() => snapshot.nodes.map(rowOf).filter((row): row is Row => row !== null), [snapshot.nodes])
+  const nodes = useLegacySelector(useSession, useConversation, (legacy) => legacy?.nodes ?? []) as LegacyNode[]
+  const running = useLegacySelector(useSession, useConversation, (legacy) => legacy?.runningCalls ?? []) as RunningCall[]
+  const hasMore = useSession((s) => (s as { hasMore?: boolean }).hasMore ?? false) as boolean
+  const loadingOlder = useSession((s) => (s as { loadingOlder?: boolean }).loadingOlder ?? false) as boolean
+  const rows = useMemo(() => nodes.map(rowOf).filter((row): row is Row => row !== null), [nodes])
   const [selectedCallId, setSelectedCallId] = useState<string | null>(null)
-  const inspectTarget = inspect?.callId ?? null
   const appliedInspect = useRef<string | null>(null)
+  const viewRequest = props.viewRequest ?? null
+  const inspectTarget =
+    viewRequest !== null && viewRequest.view === 'trajectory'
+      ? (viewRequest.focus ?? null)
+      : (props.inspect?.callId ?? null)
 
-  // inspect 三件套：收到 callId → 选中对应调用 → 回调 onInspectDone 清除宿主状态。
+  // alpha.5 owner props：收到 viewRequest.focus → 选中对应调用 → completeViewRequest
+  // 清除宿主状态；旧宿主继续走 inspect/onInspectDone。
   useEffect(() => {
     if (inspectTarget === null) return
     if (appliedInspect.current === inspectTarget) return
     appliedInspect.current = inspectTarget
-    const known = rows.some((row) => row.callId === inspectTarget) || snapshot.running.some((call) => call.callId === inspectTarget)
+    const known = rows.some((row) => row.callId === inspectTarget) || running.some((call) => call.callId === inspectTarget)
     if (known) setSelectedCallId(inspectTarget)
-    onInspectDone()
-  }, [inspectTarget, rows, snapshot.running, onInspectDone])
+    if (props.completeViewRequest !== undefined) props.completeViewRequest()
+    else props.onInspectDone?.()
+  }, [inspectTarget, rows, running, props.completeViewRequest, props.onInspectDone])
 
-  const runningRows = snapshot.running.map((call, index) =>
+  const runningRows = running.map((call, index) =>
     rowOf(
       {
         kind: 'tool-result',
         seq: index,
         callId: call.callId,
         name: call.name,
+        call: { name: call.name, argsRaw: call.argsRaw },
         turn: call.turn,
         step: call.step,
+        isError: false,
         error: null,
         result: 'running…',
         argsRaw: call.argsRaw,
+        content: [{ type: 'text', text: 'running…' }],
       },
       index,
     ),
@@ -324,10 +408,10 @@ function TrajectoryReplacementView(props: ViewProps): ReactNode {
       { className: 'pk-tr-header' },
       h('div', { className: 'pk-tr-title' }, t('view.title')),
       h('span', { className: 'pk-tr-hint' }, t('view.hint')),
-      snapshot.hasMore
+      hasMore
         ? h(
             'button',
-            { type: 'button', className: 'pk-tr-older', disabled: snapshot.loadingOlder, onClick: loadOlder },
+            { type: 'button', className: 'pk-tr-older', disabled: loadingOlder, onClick: loadOlder },
             t('view.loadOlder'),
           )
         : null,
@@ -342,7 +426,7 @@ function TrajectoryReplacementView(props: ViewProps): ReactNode {
           : h(Row, { key: row.key, row }),
       ),
       runningRows.map((row) => (row === null ? null : h(ToolRow, { key: `r-${row.key}`, row, selected: selectedCallId === row.callId, onSelect: (id) => setSelectedCallId(id) }))),
-      h(StreamingTail, { useSession }),
+      h(StreamingTail, { useSession, useConversation }),
     ),
   )
 }
