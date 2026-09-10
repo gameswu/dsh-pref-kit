@@ -1,5 +1,5 @@
 /**
- * dsh-pref-kit · Typert host-face 工件（exports["./typert"]）v0.4.0。
+ * dsh-pref-kit · Typert host-face 工件（exports["./typert"]）v0.5.0。
  *
  * typert-loader 在条目挂载时自动发现本模块的 TYPERT 清单并注册进
  * ctx.typert（官方约定：包导出 "./typert"，模块导出 TYPERT）。

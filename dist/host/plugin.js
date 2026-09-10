@@ -33,7 +33,7 @@ var __esDecorate = (this && this.__esDecorate) || function (ctor, descriptorIn, 
     done = true;
 };
 /**
- * dsh-pref-kit · Host 插件（类形态，官方约定）v0.4.0。
+ * dsh-pref-kit · Host 插件（类形态，官方约定）v0.5.0。
  *
  * 数据流策略与 0.1.0 一致：`llm/stream` 瀑布上合并同 index 同类
  * text/reasoning delta（窗口 windowMs，0 = 严格透传）；不改事件字段、
@@ -77,9 +77,12 @@ const WINDOW_MAX_MS = 200;
 const WINDOW_DEFAULT_MS = 30;
 // 行管理策略（ROW_ALLOWLIST / RETIRED_FORCE_ENABLED_ROWS / 归一化 /
 // wanted 映射）由 ../shared/rows.ts 与客户端卡片共享，避免两端白名单漂移。
-// alpha.5 审计：session-query-sqlite 的 schema 默认 openAt 是 startup，但
-// base/web 组合把它设为 never；它仍是唯一的 ctx.sessionQuery provider，
+// 0.1.5-rc.1 审计：session-query-sqlite 的 schema 默认 openAt 是 startup，
+// 但 base/web 组合把它设为 never；它仍是唯一的 ctx.sessionQuery provider，
 // 不能被行管理器永久禁用，因此列入 RETIRED_FORCE_ENABLED_ROWS。
+// Agent Teams 行（agent-team/tool-agent-team/ui-agent-team）及其前置行
+// session-persistence-jsonl/session-projection 不在白名单、也不被托管，
+// 行管理器不会触碰它们（禁用 session-persistence-jsonl 会破坏 Team 激活）。
 const clampWindow = (value) => Math.min(WINDOW_MAX_MS, Math.max(WINDOW_MIN_MS, Math.round(value)));
 let PrefKitPlugin = (() => {
     var _a;

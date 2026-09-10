@@ -3,7 +3,7 @@
 DSH 性能插件：在数据流源头合并模型流式输出的相邻文本增量，减少会话事件量，
 缓解长会话与多 agent 并发下的卡顿与资源占用。不改任何接口与协议。
 
-当前版本 **v0.4.0**，要求 DSH **>= 0.1.2-alpha.5**（Cordis >= 4.0.2，Node >= 20）。
+当前版本 **v0.5.0**，要求 DSH **>= 0.1.5-rc.1**（Cordis >= 4.0.2，Node >= 20）。
 
 ## 功能
 
@@ -17,7 +17,7 @@ DSH 性能插件：在数据流源头合并模型流式输出的相邻文本增�
   - 替换轨迹视图：用轻量轨迹页接管官方轨迹入口（需先禁用官方 `ui-trajectory` 行），
     消除轨迹页在流式期间的每帧全量重算（基准模型实测 ×239–×184.9k 工作降幅）；
   - 聊天区渲染提示：让浏览器跳过视口外消息的绘制（画面不变）；
-  - 运行时行管理：按白名单禁用/启用官方插件行（如遥测、token 统计），即时生效并持久化。
+  - 运行时行管理：按白名单禁用/启用官方插件行（如遥测、token 统计）；Agent Teams、会话持久化与官方右侧栏行受保护、不可停用；即时生效并持久化。
 
 ## 安装
 
@@ -43,7 +43,7 @@ dsh plugin --profile web add "file:$(pwd)"          # 装入目标 profile（自
 |---|---|---|
 | `experimental.replaceTrajectoryView` | false | 替换轨迹视图；需同时把 `ui-trajectory` 加入下方行管理的禁用列表（或手工禁用该行） |
 | `experimental.chatContainment` | false | 聊天区渲染提示（画面不变，浏览器少画视口外内容） |
-| `experimental.rowManager.enabled` / `disabledRows` | false / [] | 运行时禁用官方行（白名单：`ui-trajectory`、`session-telemetry-otel`、`token-meter`、`session-stats`、`session-projection-cache`）；Host 即时生效并持久化，客户端需刷新页面。alpha.5：`session-query-sqlite` 已是 base 中唯一的 `ctx.sessionQuery` provider（schema 默认 `openAt: startup`，base/web 组合将其覆盖为 `never`，不打开 SQLite），不可安全停用；旧的 `session-persistence-sqlite` 后端已移除 |
+| `experimental.rowManager.enabled` / `disabledRows` | false / [] | 运行时禁用官方行（白名单：`ui-trajectory`、`session-telemetry-otel`、`token-meter`、`session-stats`、`session-projection-cache`；这 5 行在 0.1.5-rc.1 仍存在）；Host 即时生效并持久化，客户端需刷新页面。`session-query-sqlite` 仍是 base/web 中唯一的 `ctx.sessionQuery` provider（schema 默认 `openAt: startup`，base/web 组合覆盖为 `never`，不打开 SQLite），不可停用，旧配置残留的禁用值会被强制恢复。Agent Teams 行（`agent-team`、`tool-agent-team`、`ui-agent-team`）、持久化前置行（`session-persistence-jsonl`、`session-projection`）与官方右侧栏行（`ui-sidebar-right`、`ui-sidebar-documentpreview`、`ui-sidebar-files`）不在白名单内，行管理器不会触碰——禁用 `session-persistence-jsonl` 会破坏 Team 激活；旧的 `session-persistence-sqlite` 后端早已移除 |
 
 ## 基准测试
 

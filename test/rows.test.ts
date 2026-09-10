@@ -14,6 +14,33 @@ describe('row policy', () => {
     expect(MANAGED_ROWS).toEqual([...ROW_ALLOWLIST, ...RETIRED_FORCE_ENABLED_ROWS])
   })
 
+  it('pins the optional row allowlist to the verified 0.1.5-rc.1 set', () => {
+    expect([...ROW_ALLOWLIST].sort()).toEqual(
+      ['session-projection-cache', 'session-stats', 'session-telemetry-otel', 'token-meter', 'ui-trajectory'].sort(),
+    )
+  })
+
+  it('never manages protected Agent Teams, durability or official right-sidebar rows', () => {
+    const protectedRows = [
+      'agent-team',
+      'tool-agent-team',
+      'ui-agent-team',
+      'session-persistence-jsonl',
+      'session-projection',
+      'ui-sidebar-right',
+      'ui-sidebar-documentpreview',
+      'ui-sidebar-files',
+    ]
+    for (const id of protectedRows) {
+      expect(ROW_ALLOWLIST).not.toContain(id)
+      expect(MANAGED_ROWS).not.toContain(id)
+      expect(buildWantedRows([id]).has(id)).toBe(false)
+    }
+    const normalized = normalizeDisabledRows(protectedRows)
+    expect(normalized.disabledRows).toEqual([])
+    expect(normalized.removed).toEqual(protectedRows)
+  })
+
   it('normalizes legacy disabled rows by filtering retired and unknown ids', () => {
     const result = normalizeDisabledRows([
       'ui-trajectory',

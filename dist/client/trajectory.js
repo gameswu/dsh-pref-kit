@@ -1,14 +1,14 @@
 /**
- * dsh-pref-kit · 实验性轨迹视图替换（v0.4.0，默认关闭）。
+ * dsh-pref-kit · 实验性轨迹视图替换（v0.5.0，默认关闭）。
  *
- * 依赖契约（alpha.5）：
+ * 依赖契约（0.1.5-rc.1，与 alpha.5 相同）：
  * - 注册 `conversation.view` 条目 id = "trajectory"（聊天/工具卡的
  *   inspectCall 硬编码 setView("trajectory")，必须同名接管）；
  * - 根元素带 `data-conversation-composer-overlay`（dsh-plugin-background
  *   的轨迹壁纸以该属性定位面板）；
  * - owner props：新宿主传 `viewRequest`（{view,focus}）+ `completeViewRequest`；
  *   旧宿主传 `inspect`（{callId}）+ `onInspectDone`，两者都保留兼容；
- * - 会话数据：alpha.5 经 `useConversation(s => s.views.get('chat')?.legacy)`；
+ * - 会话数据：0.1.5-rc.1 经 `useConversation(s => s.views.get('chat')?.legacy)`；
  *   旧宿主退回 `useSession(s => s.chat?.legacy)`。
  *
  * 数据源：会话快照的 `chat.legacy`（结构身份在流式期间稳定——增量更新
@@ -85,7 +85,7 @@ const errorLabelOf = (error) => {
     }
     return '';
 };
-/** 从 alpha.5 ConversationSnapshot 或旧版 SessionSnapshot 中取 chat legacy 切片。 */
+/** 从 0.1.5-rc.1 ConversationSnapshot 或旧版 SessionSnapshot 中取 chat legacy 切片。 */
 const legacyOf = (snapshot) => {
     const views = snapshot.views;
     if (views !== undefined && typeof views.get === 'function') {
@@ -96,7 +96,7 @@ const legacyOf = (snapshot) => {
     const chat = snapshot.chat;
     return chat?.legacy ?? null;
 };
-/** 会话生命周期内 DSH 版本固定：alpha.5+ 有 useConversation，旧宿主退回 useSession。 */
+/** 会话生命周期内 DSH 版本固定：0.1.5-rc.1+ 有 useConversation，旧宿主退回 useSession。 */
 function useLegacySelector(useSession, useConversation, selector) {
     const pick = (snapshot) => selector(legacyOf(snapshot));
     return useConversation !== undefined ? useConversation(pick) : useSession(pick);
@@ -216,7 +216,7 @@ function TrajectoryReplacementView(props) {
     const inspectTarget = viewRequest !== null && viewRequest.view === 'trajectory'
         ? (viewRequest.focus ?? null)
         : (props.inspect?.callId ?? null);
-    // alpha.5 owner props：收到 viewRequest.focus → 选中对应调用 → completeViewRequest
+    // 0.1.5-rc.1 owner props：收到 viewRequest.focus → 选中对应调用 → completeViewRequest
     // 清除宿主状态；旧宿主继续走 inspect/onInspectDone。
     useEffect(() => {
         if (inspectTarget === null)

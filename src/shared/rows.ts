@@ -4,12 +4,22 @@
  * Browser-safe: no Node or DSH imports so the host plugin and the client card
  * compile/bundle the exact same allowlist and normalization rules.
  *
- * alpha.5 state:
- * - ROW_ALLOWLIST: optional official rows the user may disable.
+ * DSH 0.1.5-rc.1 state:
+ * - ROW_ALLOWLIST: optional official rows the user may disable. All five still
+ *   exist as loader rows in the base/web composition: ui-trajectory (web-app),
+ *   session-telemetry-otel (base), token-meter (base), session-stats (web-app),
+ *   session-projection-cache (base).
  * - RETIRED_FORCE_ENABLED_ROWS: rows that older dsh-pref-kit versions could
- *   persist as disabled, but that alpha.5 needs enabled. Currently
- *   'session-query-sqlite' is the only concrete ctx.sessionQuery provider in
- *   the base/web composition (openAt: never), so it must not stay disabled.
+ *   persist as disabled, but that 0.1.5-rc.1 needs enabled.
+ *   'session-query-sqlite' is still the only concrete ctx.sessionQuery provider
+ *   in the base/web composition (schema default openAt: startup; base/web
+ *   override it to never), so it must not stay disabled.
+ * - Rows that must NEVER be added to ROW_ALLOWLIST: Agent Teams rows
+ *   ('agent-team', 'tool-agent-team', 'ui-agent-team'), their durability/query
+ *   prerequisites ('session-persistence-jsonl', 'session-projection') and the
+ *   official right-sidebar rows ('ui-sidebar-right', 'ui-sidebar-documentpreview',
+ *   'ui-sidebar-files'). Disabling session-persistence-jsonl breaks Team
+ *   activation, so the row manager must leave these rows untouched.
  * - Unknown ids from old configs are removed from the durable value.
  */
 
@@ -23,8 +33,8 @@ export const ROW_ALLOWLIST: readonly string[] = [
 ]
 
 /**
- * Rows that older versions could have persisted as disabled but that alpha.5
- * must force-enable. They are intentionally absent from ROW_ALLOWLIST so the
+ * Rows that older versions could have persisted as disabled but that
+ * 0.1.5-rc.1 must force-enable. They are intentionally absent from ROW_ALLOWLIST so the
  * settings card never offers a checkbox for them again.
  */
 export const RETIRED_FORCE_ENABLED_ROWS: readonly string[] = [

@@ -1,6 +1,6 @@
 /**
  * dsh-pref-kit · Client 入口（浏览器 bundle，由 build.mjs 打包为
- * window.__ModuleLoader__.load 格式，id = dsh-pref-kit）v0.4.0。
+ * window.__ModuleLoader__.load 格式，id = dsh-pref-kit）v0.5.0。
  *
  * 在 Settings → Plugins 注册 dsh-pref-kit 配置卡片，UI 与内置插件卡片
  * （PluginCard/ValueField）保持一致：折叠框架、暂存编辑 + 保存/放弃、
@@ -68,8 +68,9 @@ const inject = ['slots', 'connection', 'locale', 'sessions'] as string[]
 const LOCALE_NS = 'settings.dsh-pref-kit'
 
 // E4 行管理白名单与归一化规则由 ../shared/rows.ts 提供，保证与 Host
-// 完全一致；设置卡片只展示 ROW_ALLOWLIST，session-query-sqlite 等
-// 强制启用的退役行不会出现在输入提示里。
+// 完全一致；设置卡片只展示 ROW_ALLOWLIST。session-query-sqlite 等强制
+// 启用的退役行，以及 Agent Teams / 会话持久化 / 官方右侧栏等受保护行
+// 都不会出现在输入提示里，也无法通过 disabledRows 停用。
 let pluginCtx: PluginCtx | undefined
 
 /* ----------------------------- 远程调用 ----------------------------- */
@@ -157,8 +158,8 @@ const CARD_CSS = [
   '.pk-discard:disabled,.pk-save:disabled{opacity:.4;cursor:default}',
   '.pk-discard:focus-visible,.pk-save:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
   // 实验开关开启时注入的聊天区渲染提示（content-visibility，视觉结果不变）。
-  // alpha.5：节点行带稳定 data-chat-flow-key；旧哈希类选择器保留给更早版本，
-  // 在 alpha.5 上无匹配但无害。
+  // 0.1.5-rc.1：节点行带稳定 data-chat-flow-key（ui-chat ChatNodeSeat）；
+  // 旧哈希类选择器保留给更早版本，在 0.1.5 上无匹配但无害。
   `html[${CONTAIN_ATTRIBUTE}=on] [data-conversation-scroll] .Md3f7G_flowItem,html[${CONTAIN_ATTRIBUTE}=on] [data-conversation-scroll] [data-chat-flow-key]{content-visibility:auto;contain-intrinsic-size:auto 500px}`,
 ].join('\n')
 
@@ -173,7 +174,7 @@ function injectCardCss(): void {
   document.head.appendChild(tag)
 }
 
-/** 内联展开箭头（为让客户端 bundle 自足而本地实现；alpha.5 平台基线仍提供 dsh-client-ui-primitives，但无需为单个图标引入共享模块）。 */
+/** 内联展开箭头（为让客户端 bundle 自足而本地实现；0.1.5-rc.1 平台基线仍提供 dsh-client-ui-primitives，但无需为单个图标引入共享模块）。 */
 function Chevron(props: { open: boolean }): ReactNode {
   return h(
     'svg',
