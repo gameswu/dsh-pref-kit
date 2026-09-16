@@ -1,3 +1,5 @@
+# DEPRECATED (2026-09-10): dsh-pref-kit is retired; do not add this bundle to new profiles.
+# This file is kept only for historical reference.
 # dsh-pref-kit bundle layer — applied when a profile lists this bundle.
 # The row mounts the plugin package by name; config is validated against the
 # plugin's exported Config schema (windowMs 0-200, default 30).
